@@ -338,7 +338,7 @@ function drawRegion(region: Region, x: number, y: number): number {
   region.stories.forEach((story, i) => {
     fillRect(x + PAD, cy + 3, 8, 8, region.colour);
     drawTextLeft(story[0].slice(0, 38), x + PAD + 14, cy, 2, NAVY, true);
-    drawTextLeft(story[1].slice(0, CHARS), x + PAD + 14, cy + 15, 2, MIDGREY);
+    drawTextLeft(story[1].slice(0, CHARS), x + PAD + 14, cy + 14, 2, MIDGREY);
     cy += itemH;
     if (i < region.stories.length - 1) fillRect(x + PAD, cy - 3, innerW, 1, RULE);
   });
