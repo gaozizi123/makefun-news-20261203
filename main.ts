@@ -297,25 +297,105 @@ function drawIcon(kind: string, x: number, y: number, s: number, c: Colour): voi
   }
 }
 
+
+// Minimal PNG decoder (8-bit RGB/RGBA, no interlace) + blit, stdlib only.
+import { inflateSync } from 'node:zlib';
+import { readFileSync, existsSync } from 'node:fs';
+
+type Img = { w: number; h: number; rgb: Uint8Array };
+
+function decodePng(buf: Buffer): Img {
+  let off = 8;
+  let w = 0, h = 0, colorType = 2;
+  const idat: Buffer[] = [];
+  while (off < buf.length) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.toString('ascii', off + 4, off + 8);
+    const data = buf.subarray(off + 8, off + 8 + len);
+    if (type === 'IHDR') {
+      w = data.readUInt32BE(0); h = data.readUInt32BE(4);
+      colorType = data[9]!;
+    } else if (type === 'IDAT') idat.push(Buffer.from(data));
+    else if (type === 'IEND') break;
+    off += 12 + len;
+  }
+  const bpp = colorType === 6 ? 4 : 3;
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = w * bpp;
+  const out = new Uint8Array(w * h * 3);
+  const prev = new Uint8Array(stride);
+  for (let y = 0; y < h; y++) {
+    const filter = raw[y * (stride + 1)]!;
+    const row = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    const cur = new Uint8Array(stride);
+    for (let x = 0; x < stride; x++) {
+      const a = x >= bpp ? cur[x - bpp]! : 0;
+      const b = prev[x]!;
+      const c = x >= bpp ? prev[x - bpp]! : 0;
+      let v = row[x]!;
+      if (filter === 1) v = (v + a) & 0xff;
+      else if (filter === 2) v = (v + b) & 0xff;
+      else if (filter === 3) v = (v + ((a + b) >> 1)) & 0xff;
+      else if (filter === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+        v = (v + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 0xff;
+      }
+      cur[x] = v;
+    }
+    prev.set(cur);
+    for (let x = 0; x < w; x++) {
+      const si = x * bpp, di = (y * w + x) * 3;
+      out[di] = cur[si]!; out[di + 1] = cur[si + 1]!; out[di + 2] = cur[si + 2]!;
+    }
+  }
+  return { w, h, rgb: out };
+}
+
+function blit(img: Img, dx: number, dy: number, dw: number, dh: number): void {
+  for (let y = 0; y < dh; y++) {
+    const sy = Math.min(img.h - 1, Math.floor((y * img.h) / dh));
+    for (let x = 0; x < dw; x++) {
+      const sx = Math.min(img.w - 1, Math.floor((x * img.w) / dw));
+      const si = (sy * img.w + sx) * 3;
+      setPixel(dx + x, dy + y, [img.rgb[si]!, img.rgb[si + 1]!, img.rgb[si + 2]!]);
+    }
+  }
+}
+
+const HERO_FILES = ['hero-ukraine.png', 'hero-nvidia.png', 'hero-buffett.png', 'hero-xikim.png', 'hero-elnino.png'];
+function heroImage(i: number): Img | null {
+  for (const dir of ['', 'illustrations']) {
+    const path = join(process.cwd(), dir, HERO_FILES[i]!);
+    if (!existsSync(path)) continue;
+    try { return decodePng(readFileSync(path)); } catch { return null; }
+  }
+  return null;
+}
+
 // ---- layout ----
 
 fillRect(0, 0, W, H, CREAM);
 fillRect(0, 0, W, 96, NAVY);
-drawTextCenter('THE WORLD TODAY', 512, 10, 7, WHITE);
-drawTextCenter('THURSDAY 3 DECEMBER 2026 - 38 STORIES, 8 REGIONS', 512, 66, 3, YELLOW);
+drawTextCenter('THE WORLD TODAY', 512, 8, 7, WHITE);
+fillRect(180, 60, 664, 2, YELLOW);
+drawTextCenter('THURSDAY 3 DECEMBER 2026 - 38 STORIES, 8 REGIONS', 512, 68, 3, YELLOW);
+fillRect(0, 96, W, 3, YELLOW);
 
 // Hero band: the day's five biggest stories.
 const HERO_Y = 106;
-const HERO_H = 108;
+const HERO_H = 124;
 const HERO_W = Math.floor((W - 32 - 4 * 8) / 5);
 HERO.forEach((h, i) => {
   const x = 16 + i * (HERO_W + 8);
   fillRect(x, HERO_Y, HERO_W, HERO_H, NAVY);
-  drawIcon(h.icon, x + 10, HERO_Y + 8, 3, YELLOW);
-  let cy = HERO_Y + 38;
+  const img = heroImage(i);
+  if (img) { blit(img, x + 6, HERO_Y + 6, 60, 60); strokeRect(x + 5, HERO_Y + 5, 62, 62, 2, WHITE); }
+  else drawIcon(h.icon, x + 10, HERO_Y + 8, 3, YELLOW);
+  let cy = HERO_Y + 70;
   for (const line of wrap(h.head, 15)) { drawTextLeft(line, x + 8, cy, 2, WHITE, true); cy += 15; }
   cy += 2;
-  for (const line of wrap(h.sub, 15)) { drawTextLeft(line, x + 8, cy, 1, YELLOW); cy += 9; }
+  for (const line of wrap(h.sub, 15).slice(0, 2)) { drawTextLeft(line, x + 8, cy, 1, YELLOW); cy += 9; }
 });
 
 const COL_X = [16, 520];
@@ -326,15 +406,15 @@ const CHARS = 37;
 function drawRegion(region: Region, x: number, y: number): number {
   const innerW = COL_W - PAD * 2;
   const itemH = 30;
-  const blockH = 26 + region.stories.length * itemH + 6;
+  const blockH = 28 + region.stories.length * itemH + 6;
   fillRect(x, y, COL_W, blockH, WHITE);
   strokeRect(x, y, COL_W, blockH, 3, region.colour);
-  fillRect(x, y, COL_W, 26, region.colour);
-  drawIcon(region.icon, x + PAD, y + 5, 2, WHITE);
-  drawTextLeft(region.name, x + PAD + 22, y + 3, 3, WHITE, true);
+  fillRect(x, y, COL_W, 28, region.colour);
+  drawIcon(region.icon, x + PAD, y + 6, 2, WHITE);
+  drawTextLeft(region.name, x + PAD + 22, y + 4, 3, WHITE, true);
   const count = `${region.stories.length}`;
-  drawTextLeft(count, x + COL_W - PAD - textWidth(count, 2), y + 6, 2, WHITE);
-  let cy = y + 32;
+  drawTextLeft(count, x + COL_W - PAD - textWidth(count, 2), y + 7, 2, WHITE);
+  let cy = y + 34;
   region.stories.forEach((story, i) => {
     fillRect(x + PAD, cy + 3, 8, 8, region.colour);
     drawTextLeft(story[0].slice(0, 38), x + PAD + 14, cy, 2, NAVY, true);
